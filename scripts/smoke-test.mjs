@@ -72,7 +72,7 @@ async function test() {
     ].join("\n"),
   );
 
-  const proc = child_process.spawn("node", [GUARD_CLI, "start"], {
+  const proc = child_process.spawn("node", [GUARD_CLI, "start", "--mode", "native"], {
     cwd: TEST_DIR,
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, NODE_ENV: "test", PATH: process.env.PATH },
@@ -115,18 +115,18 @@ async function test() {
       listedToolNames = tools.map((tool) => tool.name);
       console.log(`   Tools: ${listedToolNames.join(", ")}`);
       const ok =
-        listedToolNames.includes("mock_echo") &&
-        listedToolNames.includes("mock_add") &&
-        listedToolNames.includes("mock_get_time") &&
-        !listedToolNames.includes("mock_delete_something");
+        listedToolNames.includes("echo") &&
+        listedToolNames.includes("add") &&
+        listedToolNames.includes("get_time") &&
+        !listedToolNames.includes("delete_something");
       console.log(ok ? "   ✅ All mock tools present" : "   ❌ Missing tools");
       ok ? passed++ : failed++;
     }
 
-    // 2. tools/call mock_echo
-    console.log("\n--- tools/call mock_echo ---");
+    // 2. tools/call echo
+    console.log("\n--- tools/call echo ---");
     {
-      const id = send(proc, "tools/call", { name: "mock_echo", arguments: { message: "hello-guard" } });
+      const id = send(proc, "tools/call", { name: "echo", arguments: { message: "hello-guard" } });
       const resp = await readResponse(proc, id);
       if (resp.error) {
         console.log(`   ❌ Error: ${resp.error.message}`);
@@ -144,10 +144,10 @@ async function test() {
       }
     }
 
-    // 3. tools/call mock_add
-    console.log("\n--- tools/call mock_add ---");
+    // 3. tools/call add
+    console.log("\n--- tools/call add ---");
     {
-      const id = send(proc, "tools/call", { name: "mock_add", arguments: { a: 3, b: 7 } });
+      const id = send(proc, "tools/call", { name: "add", arguments: { a: 3, b: 7 } });
       const resp = await readResponse(proc, id);
       if (resp.error) {
         console.log(`   ❌ Error: ${resp.error.message}`);
@@ -165,15 +165,15 @@ async function test() {
       }
     }
 
-    // 4. tools/call mock_delete_something (SHOULD BE BLOCKED by deny: *_delete_*)
-    console.log("\n--- tools/call mock_delete_something (denied) ---");
+    // 4. tools/call delete_something (SHOULD BE BLOCKED by deny: *_delete_*)
+    console.log("\n--- tools/call delete_something (denied) ---");
     {
-      const id = send(proc, "tools/call", { name: "mock_delete_something", arguments: { target: "all" } });
+      const id = send(proc, "tools/call", { name: "delete_something", arguments: { target: "all" } });
       const resp = await readResponse(proc, id);
       if (resp.error || resp.result?.isError) {
         const msg = resp.error?.message || resp.result?.content?.[0]?.text || "";
         console.log(`   Error: ${msg}`);
-        const hiddenFromDiscovery = !listedToolNames.includes("mock_delete_something");
+        const hiddenFromDiscovery = !listedToolNames.includes("delete_something");
         const rejectedCall =
           msg.includes("Unknown tool") ||
           msg.includes("deny") ||
@@ -193,11 +193,11 @@ async function test() {
     }
 
     // 5. get_time x3
-    console.log("\n--- tools/call mock_get_time (x3) ---");
+    console.log("\n--- tools/call get_time (x3) ---");
     {
       let ok = 0;
       for (let i = 0; i < 3; i++) {
-        const id = send(proc, "tools/call", { name: "mock_get_time", arguments: {} });
+        const id = send(proc, "tools/call", { name: "get_time", arguments: {} });
         const resp = await readResponse(proc, id);
         if (resp.error) console.log(`   Call ${i + 1}: ❌ ${resp.error.message}`);
         else {

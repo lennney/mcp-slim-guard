@@ -146,6 +146,107 @@ describe("SecureProjectionKernel", () => {
     expect(findTool?.description).not.toContain("Advanced web search");
   });
 
+  it("advertises and enforces the bounded find_tool input contract locally", async () => {
+    const kernel = new SecureProjectionKernel(tools);
+    const findTool = kernel.listTools().find((tool) => tool.name === FIND_TOOL);
+
+    expect(findTool?.inputSchema).toMatchObject({
+      properties: { query: { type: "string", minLength: 1, maxLength: 256 } },
+      required: ["query"],
+      additionalProperties: false,
+    });
+
+    const accepted = await kernel.call(FIND_TOOL, { query: "😀".repeat(256) }, vi.fn());
+    const tooLong = await kernel.call(FIND_TOOL, { query: "😀".repeat(257) }, vi.fn());
+    const paddedTooLong = await kernel.call(FIND_TOOL, { query: `${" ".repeat(256)}x` }, vi.fn());
+    const additional = await kernel.call(FIND_TOOL, { query: "github", untrusted: true }, vi.fn());
+
+    expect(accepted.isError).not.toBe(true);
+    expect(tooLong.isError).toBe(true);
+    expect(textChunk(tooLong)).toContain("256 code points");
+    expect(paddedTooLong.isError).toBe(true);
+    expect(textChunk(paddedTooLong)).toContain("256 code points");
+    expect(additional.isError).toBe(true);
+    expect(textChunk(additional)).toContain("Unexpected parameter: untrusted");
+  });
+
+  it("takes an immutable catalog snapshot before discovery and invocation", async () => {
+    const source: Tool = {
+      name: "snapshot_tool",
+      description: "Original quartz operation",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    };
+    const kernel = new SecureProjectionKernel([source]);
+    const original = parseText(await kernel.call(FIND_TOOL, { query: "original quartz" }, vi.fn()));
+    const match = (original.matches as Array<Record<string, unknown>>)[0];
+
+    source.name = "mutated_tool";
+    source.description = "Changed saffron capability";
+    source.inputSchema.properties = { injected: { type: "string" } };
+
+    const repeated = parseText(await kernel.call(FIND_TOOL, { query: "original quartz" }, vi.fn()));
+    const mutated = parseText(await kernel.call(FIND_TOOL, { query: "changed saffron" }, vi.fn()));
+    const invoke = vi.fn().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+    await kernel.call(CALL_TOOL, { tool_ref: match.tool_ref, arguments: {} }, invoke);
+
+    expect(repeated.catalog_digest).toBe(original.catalog_digest);
+    expect((repeated.matches as Array<Record<string, unknown>>)[0]).toMatchObject({
+      name: "snapshot_tool",
+      input_schema: { type: "object", properties: {}, additionalProperties: false },
+    });
+    expect(mutated.matches).toEqual([]);
+    expect(invoke).toHaveBeenCalledWith("snapshot_tool", {});
+  });
+
+  it("uses canonical catalog digests independent of object property order", async () => {
+    const first: Tool = {
+      name: "canonical_tool",
+      description: "Canonical operation",
+      inputSchema: {
+        type: "object",
+        properties: { alpha: { type: "string" }, beta: { type: "number" } },
+        required: ["alpha"],
+      },
+    };
+    const second = {
+      inputSchema: {
+        required: ["alpha"],
+        properties: { beta: { type: "number" }, alpha: { type: "string" } },
+        type: "object",
+      },
+      description: "Canonical operation",
+      name: "canonical_tool",
+    } as Tool;
+
+    const firstResult = parseText(
+      await new SecureProjectionKernel([first]).call(FIND_TOOL, { query: "canonical operation" }, vi.fn()),
+    );
+    const secondResult = parseText(
+      await new SecureProjectionKernel([second]).call(FIND_TOOL, { query: "canonical operation" }, vi.fn()),
+    );
+
+    expect(secondResult.catalog_digest).toBe(firstResult.catalog_digest);
+    expect((secondResult.matches as Array<Record<string, unknown>>)[0].tool_ref).toBe(
+      (firstResult.matches as Array<Record<string, unknown>>)[0].tool_ref,
+    );
+  });
+
+  it("breaks equal-score ties with locale-independent catalog order", async () => {
+    const tied = ["zeta_tool", "äther_tool", "alpha_tool"].map((name): Tool => ({
+      name,
+      description: "Shared operation",
+      inputSchema: { type: "object", properties: {} },
+    }));
+    const kernel = new SecureProjectionKernel(tied);
+    const result = parseText(await kernel.call(FIND_TOOL, { query: "shared operation" }, vi.fn()));
+
+    expect((result.matches as Array<Record<string, unknown>>).map((match) => match.name)).toEqual([
+      "alpha_tool",
+      "zeta_tool",
+      "äther_tool",
+    ]);
+  });
+
   it("keeps the zero-match catalog preview within its fixed internal budget", async () => {
     const largeCatalog = Array.from({ length: 100 }, (_, index): Tool => ({
       name: `namespace_${index}_tool_with_a_long_descriptive_name`,
@@ -219,6 +320,91 @@ describe("SecureProjectionKernel", () => {
     const matches = body.matches as Array<Record<string, unknown>>;
 
     expect(matches[0]?.name).toBe("agent_search_free_search_advanced");
+  });
+
+  it("indexes bounded nested input, enum, array-item, and output schema terms", async () => {
+    const schemaTools: Tool[] = [
+      {
+        name: "connection_configure",
+        description: "Apply connection settings.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            connection: {
+              type: "object",
+              properties: {
+                tls: {
+                  type: "object",
+                  properties: {
+                    certificate_fingerprint: { type: "string", description: "Expected certificate fingerprint" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {
+        name: "workflow_transition",
+        description: "Move an item to a selected lifecycle value.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            state: { type: "string", description: "Target lifecycle value", enum: ["draft", "ready_for_review"] },
+          },
+        },
+      },
+      {
+        name: "records_ingest",
+        description: "Ingest records.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            records: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { deduplication_key: { type: "string", description: "去重键" } },
+              },
+            },
+          },
+        },
+      },
+      {
+        name: "artifact_inspect",
+        description: "Inspect an artifact record.",
+        inputSchema: { type: "object", properties: { target: { type: "string" } } },
+        outputSchema: {
+          type: "object",
+          properties: {
+            artifact: {
+              type: "object",
+              properties: {
+                provenance: {
+                  type: "object",
+                  properties: { digest: { type: "string", description: "Artifact provenance digest" } },
+                },
+              },
+            },
+          },
+        },
+      },
+    ];
+    const kernel = new SecureProjectionKernel(schemaTools);
+    const cases = [
+      ["certificate fingerprint", "connection_configure"],
+      ["ready for review", "workflow_transition"],
+      ["去重键", "records_ingest"],
+      ["provenance digest", "artifact_inspect"],
+    ] as const;
+
+    for (const [query, expectedName] of cases) {
+      const body = parseText(await kernel.call(FIND_TOOL, { query }, vi.fn()));
+      const matches = body.matches as Array<Record<string, unknown>>;
+      const expectedTool = schemaTools.find((tool) => tool.name === expectedName);
+      expect(matches[0]?.name).toBe(expectedName);
+      expect(matches[0]?.input_schema).toEqual(expectedTool?.inputSchema);
+    }
   });
 
   it("does not return weak shared-field matches beside a strong intent match", async () => {

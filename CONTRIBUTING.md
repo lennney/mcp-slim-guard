@@ -74,7 +74,7 @@ fix/124-result-recovery
 docs/125-host-setup
 refactor/126-selector-parser
 chore/127-package-boundary
-release/0.2.0-alpha.1
+release/0.1.1-alpha.2
 hotfix/128-native-schema
 ```
 
@@ -102,7 +102,7 @@ example `public-handoff` or `private-worktree`. Worktree paths and private
 evidence names must not appear in public commits, reports, or pull requests.
 
 Release tags use `vMAJOR.MINOR.PATCH` with an optional prerelease suffix, for
-example `v0.2.0-alpha.1`. Create a tag only from a clean, verified release
+example `v0.1.1-alpha.2`. Create a tag only from a clean, verified release
 commit; never tag a dirty worktree or a review branch.
 
 Use this commit format:

@@ -22,10 +22,19 @@ most three discovery matches, each with the original required fields, enums, and
 nested schema. A call is validated against that original schema before the
 upstream server is contacted.
 
+`find_tool` rejects unknown fields and queries longer than 256 Unicode code
+points locally. It searches only the current authorized catalog and never falls
+back to an unauthorized entry.
+
 ## Quick start
 
+`0.1.1-alpha.2` is a source candidate and is not published to npm yet. From a
+reviewed checkout of this candidate:
+
 ```bash
-npm install -g mcp-slim-guard@0.2.0-alpha.1
+npm ci
+npm run build
+npm link
 cd /path/to/project-with-mcp-config
 mcp-slim-guard init
 mcp-slim-guard validate

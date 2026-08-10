@@ -15,6 +15,7 @@ import {
   type ResultCapsuleObservation,
   type ResultCapsuleObserver,
 } from "./result-capsule-store.js";
+import { canonicalJson, compareStableText, immutableClone } from "./deterministic-json.js";
 import { isInvalidToolArgumentsResult } from "./tool-input-validator.js";
 
 export const FIND_TOOL = "find_tool";
@@ -25,6 +26,20 @@ const MAX_MATCHES = 3;
 const MIN_RELATIVE_MATCH_SCORE = 0.5;
 const CATALOG_PREVIEW_WEIGHTED_BUDGET = 1_600;
 const CATALOG_SUMMARY_WEIGHTED_BUDGET = 120;
+const MAX_SCHEMA_SEARCH_DEPTH = 8;
+const MAX_SCHEMA_SEARCH_NODES = 256;
+const MAX_SCHEMA_SEARCH_FIELDS = 512;
+const MAX_FIND_TOOL_QUERY_CODE_POINTS = 256;
+
+function exceedsCodePointLimit(value: string, limit: number): boolean {
+  let count = 0;
+  const iterator = value[Symbol.iterator]();
+  while (!iterator.next().done) {
+    count += 1;
+    if (count > limit) return true;
+  }
+  return false;
+}
 
 interface CatalogEntry {
   ref: string;
@@ -87,7 +102,7 @@ function jsonResult(value: unknown): CallToolResult {
 }
 
 function normalized(value: string): string {
-  return value.normalize("NFKC").toLocaleLowerCase();
+  return value.normalize("NFKC").toLowerCase();
 }
 
 function compactWhitespace(value: string): string {
@@ -114,19 +129,65 @@ function truncateWeighted(value: string, budget: number): string {
 
 function schemaFields(schema: unknown, nameWeight: number, descriptionWeight: number): SearchField[] {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return [];
-  const properties = (schema as Record<string, unknown>).properties;
-  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
-
   const fields: SearchField[] = [];
-  for (const [name, definition] of Object.entries(properties as Record<string, unknown>)) {
-    fields.push({ text: name, weight: nameWeight });
-    if (definition && typeof definition === "object" && !Array.isArray(definition)) {
-      const description = (definition as Record<string, unknown>).description;
-      if (typeof description === "string" && description.trim()) {
-        fields.push({ text: description, weight: descriptionWeight });
+  const visited = new WeakSet<object>();
+  let nodes = 0;
+
+  const addField = (text: unknown, weight: number): void => {
+    if (fields.length >= MAX_SCHEMA_SEARCH_FIELDS || typeof text !== "string" || !text.trim()) return;
+    fields.push({ text, weight });
+  };
+
+  const visit = (value: unknown, depth: number): void => {
+    if (
+      depth > MAX_SCHEMA_SEARCH_DEPTH ||
+      nodes >= MAX_SCHEMA_SEARCH_NODES ||
+      fields.length >= MAX_SCHEMA_SEARCH_FIELDS ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      visited.has(value)
+    ) {
+      return;
+    }
+    visited.add(value);
+    nodes += 1;
+    const record = value as Record<string, unknown>;
+    addField(record.title, descriptionWeight);
+    addField(record.description, descriptionWeight);
+
+    const enumValues = record.enum;
+    if (Array.isArray(enumValues)) {
+      for (const enumValue of enumValues) addField(enumValue, descriptionWeight);
+    }
+
+    const properties = record.properties;
+    if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+      for (const [name, definition] of Object.entries(properties as Record<string, unknown>)) {
+        addField(name, nameWeight);
+        visit(definition, depth + 1);
       }
     }
-  }
+
+    visit(record.items, depth + 1);
+    visit(record.additionalProperties, depth + 1);
+    for (const keyword of ["allOf", "anyOf", "oneOf", "prefixItems"] as const) {
+      const variants = record[keyword];
+      if (Array.isArray(variants)) {
+        for (const variant of variants) visit(variant, depth + 1);
+      }
+    }
+    for (const keyword of ["$defs", "definitions"] as const) {
+      const definitions = record[keyword];
+      if (definitions && typeof definitions === "object" && !Array.isArray(definitions)) {
+        for (const definition of Object.values(definitions as Record<string, unknown>)) {
+          visit(definition, depth + 1);
+        }
+      }
+    }
+  };
+
+  visit(schema, 0);
   return fields;
 }
 
@@ -197,7 +258,7 @@ function toolPreview(tool: Tool): string {
   const properties = tool.inputSchema.properties;
   const parameters =
     properties && typeof properties === "object" && !Array.isArray(properties)
-      ? Object.keys(properties).join(", ")
+      ? Object.keys(properties).sort(compareStableText).join(", ")
       : "";
   const record = tool as Tool & Record<string, unknown>;
   const summarySource =
@@ -376,6 +437,8 @@ function projectionTools(): Tool[] {
         properties: {
           query: {
             type: "string",
+            minLength: 1,
+            maxLength: MAX_FIND_TOOL_QUERY_CODE_POINTS,
             description: "Describe the action or information you need.",
           },
         },
@@ -434,8 +497,8 @@ export class SecureProjectionKernel {
   }
 
   replaceCatalog(tools: Tool[]): { invalidatedResults: number } {
-    const orderedTools = [...tools].sort((a, b) => a.name.localeCompare(b.name));
-    this.catalogDigest = createHash("sha256").update(JSON.stringify(orderedTools)).digest("hex");
+    const orderedTools = tools.map((tool) => immutableClone(tool)).sort((a, b) => compareStableText(a.name, b.name));
+    this.catalogDigest = createHash("sha256").update(canonicalJson(orderedTools)).digest("hex");
     this.catalogPreview = buildCatalogPreview(orderedTools);
 
     this.entriesByRef.clear();
@@ -511,13 +574,19 @@ export class SecureProjectionKernel {
   }
 
   private findTool(args: Record<string, unknown>): CallToolResult {
-    const query = typeof args.query === "string" ? args.query.trim() : "";
+    const unexpected = Object.keys(args).filter((key) => key !== "query");
+    if (unexpected.length > 0) return errorResult(`Unexpected parameter: ${unexpected.sort(compareStableText)[0]}`);
+    const rawQuery = typeof args.query === "string" ? args.query : "";
+    if (exceedsCodePointLimit(rawQuery, MAX_FIND_TOOL_QUERY_CODE_POINTS)) {
+      return errorResult(`Parameter query exceeds ${MAX_FIND_TOOL_QUERY_CODE_POINTS} code points`);
+    }
+    const query = rawQuery.trim();
     if (!query) return errorResult("Missing required parameter: query");
 
     const ranked = this.orderedEntries
       .map((entry) => ({ entry, score: scoreTool(entry.tool, query) }))
       .filter((candidate) => candidate.score > 0)
-      .sort((a, b) => b.score - a.score || a.entry.tool.name.localeCompare(b.entry.tool.name));
+      .sort((a, b) => b.score - a.score || compareStableText(a.entry.tool.name, b.entry.tool.name));
     const strongestScore = ranked[0]?.score ?? 0;
     const matches = ranked
       .filter((candidate) => candidate.score >= strongestScore * MIN_RELATIVE_MATCH_SCORE)

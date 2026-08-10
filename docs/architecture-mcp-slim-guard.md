@@ -19,6 +19,18 @@ Slim Guard exposes one selected mode:
 All modes share authorization, invocation, snapshot, and recovery behavior.
 Host configuration selects the mode at process start.
 
+## Compact discovery contract
+
+`find_tool` searches an immutable snapshot of the current authorized catalog.
+It can recognize names and descriptions in bounded nested input and output
+schema metadata, while every returned match still carries the unchanged
+original input schema. It returns at most three deterministic matches.
+
+The request accepts only `query`, bounded to 256 Unicode code points. Invalid
+requests fail locally. A no-match response does not guess a reference, contact
+an upstream Tool, or search outside the authorized snapshot. Catalog-bound
+references become stale when that snapshot is replaced.
+
 ## Call and delivery contract
 
 For every call that passes validation and policy, Slim Guard:

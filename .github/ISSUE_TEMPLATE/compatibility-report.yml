@@ -1,8 +1,6 @@
 name: Host and Server compatibility report
 description: Report one MCP host, upstream Server, and result shape.
 title: "[compat] "
-labels:
-  - compatibility
 body:
   - type: markdown
     attributes:
@@ -12,7 +10,7 @@ body:
     id: slim_guard_version
     attributes:
       label: Slim Guard version
-      placeholder: 0.2.0-alpha.1
+      placeholder: 0.1.1-alpha.2
     validations:
       required: true
   - type: input
@@ -77,8 +75,9 @@ body:
       description: Include the tool name and redacted arguments. Do not paste credentials or private result contents.
       placeholder: |
         1. Start the host from...
-        2. Run find_tool with...
-        3. Run call_tool with redacted arguments...
+        2. Native: call an authorized upstream Tool with redacted arguments...
+        3. Compact or Extreme: run find_tool, then call_tool with redacted arguments...
+        4. If delivery was projected, use read_result to recover the stored result...
     validations:
       required: true
   - type: textarea

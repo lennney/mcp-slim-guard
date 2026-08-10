@@ -20,6 +20,7 @@ import { PolicyPipeline } from "./policies/base.js";
 import { AuditLogger } from "./audit.js";
 import { ServerManager, type FailedUpstreamLifecycle } from "./server-manager.js";
 import { authorizedTools } from "./authorized-catalog.js";
+import { canonicalJson, compareStableText } from "./deterministic-json.js";
 import { ToolCache } from "./cache.js";
 import {
   CALL_TOOL,
@@ -1210,7 +1211,7 @@ export class GuardProxy {
   }
 
   private toolCatalogSignature(tools: Tool[]): string {
-    return JSON.stringify([...tools].sort((left, right) => left.name.localeCompare(right.name)));
+    return canonicalJson([...tools].sort((left, right) => compareStableText(left.name, right.name)));
   }
 
   /**

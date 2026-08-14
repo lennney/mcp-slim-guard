@@ -12,6 +12,28 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slim-guard-package-smoke-"));
 const npmCli = process.env.npm_execpath;
+let mode = "compact";
+let requestedTarball;
+
+for (let index = 2; index < process.argv.length; index += 1) {
+  const argument = process.argv[index];
+  if (argument === "--mode") {
+    mode = process.argv[index + 1];
+    index += 1;
+    continue;
+  }
+  if (argument.startsWith("--")) {
+    throw new Error(`Unknown package smoke option: ${argument}`);
+  }
+  if (requestedTarball !== undefined) {
+    throw new Error("package smoke accepts at most one tarball path");
+  }
+  requestedTarball = argument;
+}
+
+if (mode !== "compact" && mode !== "extreme") {
+  throw new Error("package smoke --mode must be compact or extreme");
+}
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -50,7 +72,7 @@ function createTarball() {
   return path.join(packDirectory, filename);
 }
 
-function verifyCodexConfiguration(cli, runtimeDirectory) {
+function verifyCodexConfiguration(cli, runtimeDirectory, runtimeMode) {
   if (process.env.SLIM_GUARD_DOGFOOD_CODEX !== "1") return null;
 
   const codexEntry =
@@ -68,7 +90,7 @@ function verifyCodexConfiguration(cli, runtimeDirectory) {
     "-c",
     `mcp_servers.slim_guard.command=${JSON.stringify(process.execPath)}`,
     "-c",
-    `mcp_servers.slim_guard.args=${JSON.stringify([cli, "start"])}`,
+    `mcp_servers.slim_guard.args=${JSON.stringify([cli, "start", "--mode", runtimeMode])}`,
     "-c",
     `mcp_servers.slim_guard.cwd=${JSON.stringify(runtimeDirectory)}`,
   ]);
@@ -372,7 +394,6 @@ function verifyNativeAuditTrace(stderr, resultRef) {
 
 let client;
 try {
-  const requestedTarball = process.argv[2];
   const tarball = requestedTarball ? path.resolve(requestedTarball) : createTarball();
   if (!fs.existsSync(tarball)) throw new Error(`Tarball not found: ${tarball}`);
 
@@ -474,7 +495,7 @@ servers:
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [cli, "start"],
+      args: [cli, "start", "--mode", mode],
       cwd: runtimeDirectory,
       stderr: "pipe",
     }),
@@ -533,7 +554,7 @@ servers:
     throw new Error("Installed package could not recover the captured marker");
   }
 
-  const codex = verifyCodexConfiguration(cli, runtimeDirectory);
+  const codex = verifyCodexConfiguration(cli, runtimeDirectory, mode);
 
   await client.close();
   client = undefined;
@@ -594,6 +615,7 @@ servers:
       installed: true,
       root_import: rootImport,
       transport: "stdio",
+      mode,
       tools: names,
       flow: ["find_tool", "call_tool", "read_result"],
       marker,

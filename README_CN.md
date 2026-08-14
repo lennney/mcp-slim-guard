@@ -17,10 +17,17 @@ MCP Slim Guard 为 Host 提供一条受控的路径来访问已授权的上游�
 三种模式共享同一套 allow/deny 授权。Compact 和 Extreme 最多返回三个匹配项，每个
 匹配项都包含原始的必填字段、枚举和嵌套 schema。调用会先按原始 schema 校验，再联系上游。
 
+`find_tool` 会在本地拒绝未知字段和超过 256 个 Unicode 码点的查询。它只搜索当前已授权
+目录，绝不会回退到未授权条目。
+
 ## 快速开始
 
+`0.1.1-alpha.2` 目前是源码候选，尚未发布到 npm。请在已审核的候选检出中执行：
+
 ```bash
-npm install -g mcp-slim-guard@0.2.0-alpha.1
+npm ci
+npm run build
+npm link
 cd /path/to/project-with-mcp-config
 mcp-slim-guard init
 mcp-slim-guard validate

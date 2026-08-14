@@ -22,8 +22,12 @@ numbers are intentionally omitted.
 - `read_result` can now locate up to three bounded local fragments from an
   immutable captured result. Exact cursor-based recovery remains available and
   neither path invokes the upstream Tool again.
+- `find_tool` now recognizes bounded nested schema metadata while returning the
+  original input schema unchanged. It uses immutable deterministic catalog
+  snapshots and locally rejects unknown fields or queries over 256 Unicode code
+  points.
 
-## [0.1.1-alpha.2] - 2026-08-02
+## 0.1.1-alpha.2 candidate (not published)
 
 Second self-service Alpha after Codex and Claude Code Host acceptance. Runtime
 projection, Capsule recovery, and fail-open behavior are unchanged from the

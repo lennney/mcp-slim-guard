@@ -6,7 +6,14 @@ host entry selects the mode.
 
 ## Prepare the project
 
+Version `0.1.1-alpha.2` is currently a source candidate, not a published npm
+package. Build and link it from a reviewed candidate checkout before using the
+commands below.
+
 ```bash
+npm ci
+npm run build
+npm link
 cd /absolute/path/to/project
 mcp-slim-guard init
 mcp-slim-guard validate
@@ -65,6 +72,8 @@ Native lists the authorized original tools with their full schemas, plus
 Compact lists only `find_tool`, `call_tool`, and `read_result`. `find_tool`
 returns full original schemas for up to three authorized matches. Use
 `--mode extreme` when a shorter recoverable first result is appropriate.
+`find_tool` rejects unknown fields and queries longer than 256 Unicode code
+points locally; it never searches outside the current authorized catalog.
 
 ## Verify the connection
 

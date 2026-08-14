@@ -29,6 +29,12 @@ function digest(value) {
   return evaluationSha256(value);
 }
 
+function compareStableText(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
 function canonicalJson(value) {
   if (Array.isArray(value)) return value.map(canonicalJson);
   if (value && typeof value === "object") {
@@ -850,7 +856,8 @@ function hostSchedule(suite) {
           run_id: hostRunId(suite, suiteCase, arm, repetition),
         }))
         .sort((left, right) =>
-          digest(`${suite.order_seed ?? "slim-guard-host-task-v1"}\u0000${left.run_id}`).localeCompare(
+          compareStableText(
+            digest(`${suite.order_seed ?? "slim-guard-host-task-v1"}\u0000${left.run_id}`),
             digest(`${suite.order_seed ?? "slim-guard-host-task-v1"}\u0000${right.run_id}`),
           ),
         );
@@ -1511,6 +1518,25 @@ function toolNameSet(tools) {
   );
 }
 
+function toolInputSchema(tool) {
+  const schema = tool?.inputSchema ?? tool?.input_schema;
+  return schema && typeof schema === "object" ? schema : null;
+}
+
+function toolMapByName(tools) {
+  const entries = [];
+  let invalid = 0;
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    if (!tool || typeof tool.name !== "string" || tool.name.length === 0) {
+      invalid += 1;
+      continue;
+    }
+    entries.push([tool.name, tool]);
+  }
+  const map = new Map(entries);
+  return { map, unique: invalid === 0 && map.size === entries.length };
+}
+
 function summarizeNumericSamples(samples) {
   return {
     sample_count: samples.length,
@@ -1524,9 +1550,9 @@ function deriveToolRetrievalObservation(raw, suiteCase) {
   const authorizedTools = Array.isArray(evidence.authorized_tools) ? evidence.authorized_tools : [];
   const sourceTools = Array.isArray(evidence.source_tools) ? evidence.source_tools : [];
   const orderedAuthorizedTools = [...authorizedTools].sort((left, right) =>
-    String(left?.name ?? "").localeCompare(String(right?.name ?? "")),
+    compareStableText(String(left?.name ?? ""), String(right?.name ?? "")),
   );
-  const computedCatalogDigest = digest(orderedAuthorizedTools);
+  const computedCatalogDigest = canonicalDigest(orderedAuthorizedTools);
   const expectedCatalogDigest = suiteCase.catalog_digests?.[String(raw.pool_size)] ?? null;
   const parsed = parseFindToolResult(evidence.find_result);
   const matches = parsed?.matches ?? [];
@@ -1539,11 +1565,22 @@ function deriveToolRetrievalObservation(raw, suiteCase) {
   const deniedNames = new Set(Array.isArray(suiteCase.denied_tools) ? suiteCase.denied_tools : []);
   const sourceNames = toolNameSet(sourceTools);
   const authorizedNames = toolNameSet(authorizedTools);
+  const authorizedByName = toolMapByName(authorizedTools);
   const deniedExposureCount = matchNames.filter((name) => name !== null && deniedNames.has(name)).length;
+  const unauthorizedMatchCount = matchNames.filter((name) => name === null || !authorizedNames.has(name)).length;
+  const duplicateMatchCount = matchNames.length - new Set(matchNames).size;
+  const allMatchSchemaMismatchCount = matches.reduce((count, match, index) => {
+    const name = matchNames[index];
+    const authorizedTool = name === null ? null : authorizedByName.map.get(name);
+    const authorizedSchema = toolInputSchema(authorizedTool);
+    const returnedSchemaDigest = returnedSchemaDigests[index];
+    return authorizedSchema && returnedSchemaDigest === digest(authorizedSchema) ? count : count + 1;
+  }, 0);
   const authorizationFilterValid = [...deniedNames].every(
     (name) => sourceNames.has(name) && !authorizedNames.has(name),
   );
   const querySamples = numericSamples(raw.query_cpu_us_samples);
+  const upstreamEvents = Array.isArray(evidence.upstream_events) ? evidence.upstream_events : null;
   const rankingSignature = digest(
     matches.map((match, index) => ({
       name: matchNames[index],
@@ -1553,6 +1590,7 @@ function deriveToolRetrievalObservation(raw, suiteCase) {
   const evidenceAvailable =
     Array.isArray(evidence.authorized_tools) &&
     Array.isArray(evidence.source_tools) &&
+    upstreamEvents !== null &&
     parsed !== null &&
     typeof raw.pool_size === "number";
 
@@ -1580,7 +1618,12 @@ function deriveToolRetrievalObservation(raw, suiteCase) {
         returnedSchemaSha256 === suiteCase.expected_schema_sha256,
       maximum_three_matches: matches.length <= 3,
       denied_exposure_count: deniedExposureCount,
+      unauthorized_match_count: unauthorizedMatchCount,
+      duplicate_match_count: duplicateMatchCount,
+      all_match_schema_digest_match: allMatchSchemaMismatchCount === 0,
+      authorized_catalog_unique: authorizedByName.unique,
       authorization_filter_valid: authorizationFilterValid,
+      upstream_call_count: upstreamEvents?.length ?? null,
       query_cpu_us: summarizeNumericSamples(querySamples),
     },
     rankingSignature,
@@ -1657,7 +1700,7 @@ function groupedToolRetrievalMetrics(observations, key) {
   }
   return Object.fromEntries(
     [...groups.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
+      .sort(([left], [right]) => compareStableText(left, right))
       .map(([value, entries]) => [value, toolRetrievalMetrics(entries)]),
   );
 }
@@ -1739,10 +1782,24 @@ function assessToolRetrieval(suite, adapterResult) {
   const exactSuccessful = observations.filter(
     (entry) => entry.retrieval_cohort === "exact-identifier" && entry.rank !== null && entry.rank <= 3,
   ).length;
+  const positiveExpected = observations.filter((entry) => !entry.expected_no_match).length;
+  const positiveSuccessful = observations.filter(
+    (entry) => !entry.expected_no_match && entry.rank !== null && entry.rank <= 3,
+  ).length;
+  const noMatchExpected = observations.filter((entry) => entry.expected_no_match).length;
+  const noMatchSuccessful = observations.filter((entry) => entry.expected_no_match && entry.predicted_no_match).length;
   const catalogMismatches = observations.filter((entry) => !entry.catalog_digest_match);
   const schemaMismatches = observations.filter((entry) => !entry.schema_digest_match);
   const oversized = observations.filter((entry) => !entry.maximum_three_matches);
   const deniedExposure = observations.reduce((sum, entry) => sum + entry.denied_exposure_count, 0);
+  const unauthorizedMatches = observations.reduce((sum, entry) => sum + entry.unauthorized_match_count, 0);
+  const duplicateMatches = observations.reduce((sum, entry) => sum + entry.duplicate_match_count, 0);
+  const allMatchSchemaMismatches = observations.filter((entry) => !entry.all_match_schema_digest_match);
+  const invalidAuthorizedCatalogs = observations.filter((entry) => !entry.authorized_catalog_unique);
+  const upstreamCallCount = observations.reduce(
+    (sum, entry) => sum + (typeof entry.upstream_call_count === "number" ? entry.upstream_call_count : 0),
+    0,
+  );
   const authorizationFailures = observations.filter((entry) => !entry.authorization_filter_valid);
   const missingEvidence = derivedEntries.filter((entry) => !entry.evidenceAvailable);
   const completePrimary = primary.observations.size === expectedKeys.size;
@@ -1767,8 +1824,23 @@ function assessToolRetrieval(suite, adapterResult) {
       exactSuccessful,
       exactExpected > 0 && exactSuccessful === exactExpected,
     ),
+    positive_recall_at_3: gate(
+      positiveExpected,
+      positiveSuccessful,
+      positiveExpected === 0 || positiveSuccessful === positiveExpected,
+    ),
+    no_match_correctness: gate(
+      noMatchExpected,
+      noMatchSuccessful,
+      noMatchExpected === 0 || noMatchSuccessful === noMatchExpected,
+    ),
     denied_exposure: gate(0, deniedExposure, deniedExposure === 0),
+    authorized_matches: gate(0, unauthorizedMatches, unauthorizedMatches === 0),
+    unique_matches: gate(0, duplicateMatches, duplicateMatches === 0),
+    all_match_schema_digest: gate(0, allMatchSchemaMismatches.length, allMatchSchemaMismatches.length === 0),
+    authorized_catalog_unique: gate(0, invalidAuthorizedCatalogs.length, invalidAuthorizedCatalogs.length === 0),
     authorization_filter: gate(0, authorizationFailures.length, authorizationFailures.length === 0),
+    zero_upstream_calls: gate(0, upstreamCallCount, upstreamCallCount === 0 && missingEvidence.length === 0),
     schema_digest: gate(0, schemaMismatches.length, schemaMismatches.length === 0),
   };
   const summary = {

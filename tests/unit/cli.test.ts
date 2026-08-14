@@ -37,7 +37,7 @@ vi.mock("../../src/config-loader.js", () => ({
 }));
 
 vi.mock("../../src/version.js", () => ({
-  VERSION: "0.2.0-alpha.1",
+  VERSION: "0.1.1-alpha.2",
 }));
 
 vi.mock("../../src/policies/base.js", () => ({
@@ -674,7 +674,7 @@ describe("CLI", () => {
       await main(["node", "cli.js", "--version"]);
 
       // Commander writes version to stdout
-      expect(stdoutWriteSpy).toHaveBeenCalledWith(expect.stringContaining("0.2.0-alpha.1"));
+      expect(stdoutWriteSpy).toHaveBeenCalledWith(expect.stringContaining("0.1.1-alpha.2"));
     });
 
     it("shows help text with --help", async () => {

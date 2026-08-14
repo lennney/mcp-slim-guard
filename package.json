@@ -1,6 +1,6 @@
 {
   "name": "mcp-slim-guard",
-  "version": "0.2.0-alpha.1",
+  "version": "0.1.1-alpha.2",
   "mcpName": "io.github.lennney/mcp-slim-guard",
   "description": "MCP tool access modes with on-demand full schemas and recoverable result delivery.",
   "type": "module",
@@ -78,6 +78,7 @@
     "smoke:agent-search-audit": "npm run build && node scripts/integration/agent-search-audit-smoke.mjs",
     "smoke:real-servers": "npm run build && node scripts/integration/real-server-smoke.mjs",
     "smoke:package": "npm run build && node scripts/integration/package-smoke.mjs",
+    "smoke:package:extreme": "npm run build && node scripts/integration/package-smoke.mjs --mode extreme",
     "smoke:package-native-real": "node scripts/integration/package-native-real-server-smoke.mjs",
     "verify:package-boundary": "node scripts/candidate/verify-npm-package.mjs",
     "snapshot:source": "node scripts/candidate/create-source-snapshot.mjs",

@@ -24,8 +24,21 @@ function retrievalTool(name: string, description = "Read a repository") {
   };
 }
 
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalJson((value as Record<string, unknown>)[key])]),
+    );
+  }
+  return value;
+}
+
 function retrievalCatalogDigest(tools: Array<ReturnType<typeof retrievalTool>>) {
-  return evaluationSha256([...tools].sort((left, right) => left.name.localeCompare(right.name)));
+  const ordered = [...tools].sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  return evaluationSha256(JSON.stringify(canonicalJson(ordered)));
 }
 
 function retrievalResponse(catalogDigest: string, tools: Array<ReturnType<typeof retrievalTool>>) {
@@ -483,6 +496,7 @@ describe("evaluation runner", () => {
         verdict: "pass",
         _evidence: {
           query: "PRIVATE QUERY read the repository",
+          upstream_events: [],
           source_tools: [...positiveCatalog, denied],
           authorized_tools: positiveCatalog,
           find_result: retrievalResponse(positiveDigest, [gold]),
@@ -495,6 +509,7 @@ describe("evaluation runner", () => {
         query_cpu_us_samples: [7, 8, 9],
         _evidence: {
           query: "PRIVATE QUERY no matching capability",
+          upstream_events: [],
           source_tools: [...noMatchCatalog, denied],
           authorized_tools: noMatchCatalog,
           find_result: retrievalResponse(noMatchDigest, []),
@@ -569,6 +584,9 @@ describe("evaluation runner", () => {
       no_match_precision: 1,
     });
     expect(report.hard_gates.exact_identifier_recall_at_3.passed).toBe(true);
+    expect(report.hard_gates.positive_recall_at_3).toEqual({ passed: true, expected: 1, actual: 1 });
+    expect(report.hard_gates.no_match_correctness).toEqual({ passed: true, expected: 1, actual: 1 });
+    expect(report.hard_gates.zero_upstream_calls.passed).toBe(true);
     const shareable = JSON.stringify(report);
     for (const secret of ["PRIVATE QUERY", gold.name, denied.name, "private schema marker", "private-positive-case"]) {
       expect(shareable).not.toContain(secret);
@@ -598,9 +616,10 @@ describe("evaluation runner", () => {
       query_cpu_us_samples: [10],
       _evidence: {
         query: "read repository",
+        upstream_events: [{ kind: "business" }],
         source_tools: [gold, denied],
         authorized_tools: catalog,
-        find_result: retrievalResponse("f".repeat(64), [wrongGold, denied, ...extra.slice(0, 2)]),
+        find_result: retrievalResponse("f".repeat(64), [wrongGold, denied, extra[0], wrongGold]),
       },
     };
     const report = await evaluate({
@@ -651,7 +670,181 @@ describe("evaluation runner", () => {
     expect(report.hard_gates.catalog_digest.passed).toBe(false);
     expect(report.hard_gates.maximum_three_matches.passed).toBe(false);
     expect(report.hard_gates.denied_exposure.passed).toBe(false);
+    expect(report.hard_gates.authorized_matches.passed).toBe(false);
+    expect(report.hard_gates.unique_matches.passed).toBe(false);
+    expect(report.hard_gates.all_match_schema_digest.passed).toBe(false);
+    expect(report.hard_gates.zero_upstream_calls.passed).toBe(false);
     expect(report.hard_gates.schema_digest.passed).toBe(false);
+  });
+
+  it("fails an expected no-match that returns an authorized candidate", async () => {
+    const gold = retrievalTool("github_read_repository");
+    const irrelevant = retrievalTool("calendar_list_events", "List calendar events");
+    const goldDigest = retrievalCatalogDigest([gold]);
+    const noMatchDigest = retrievalCatalogDigest([irrelevant]);
+    const observations = [
+      {
+        profile: "heuristic-v1",
+        case_id: "exact-case",
+        pool_size: 10,
+        query_cpu_us_samples: [10],
+        _evidence: {
+          query: gold.name,
+          upstream_events: [],
+          source_tools: [gold],
+          authorized_tools: [gold],
+          find_result: retrievalResponse(goldDigest, [gold]),
+        },
+      },
+      {
+        profile: "heuristic-v1",
+        case_id: "no-match-case",
+        pool_size: 10,
+        query_cpu_us_samples: [10],
+        _evidence: {
+          query: "unavailable capability",
+          upstream_events: [],
+          source_tools: [irrelevant],
+          authorized_tools: [irrelevant],
+          find_result: retrievalResponse(noMatchDigest, [irrelevant]),
+        },
+      },
+    ];
+    const report = await evaluate({
+      candidate: { kind: "working-tree", digest, package_version: "0.0.0-test.1" },
+      environment: { node: process.version, platform: process.platform, arch: process.arch, tokenizer: "o200k_base" },
+      suite: {
+        schema_version: 1,
+        id: "tool-retrieval-no-match-correctness",
+        kind: "tool-retrieval",
+        fixture_digest: digest,
+        corpus_digest: "b".repeat(64),
+        profiles: ["heuristic-v1"],
+        pool_sizes: [10],
+        cases: [
+          {
+            id: "exact-case",
+            task_digest: "c".repeat(64),
+            language: "en",
+            retrieval_cohort: "exact-identifier",
+            expected_tool: gold.name,
+            expected_schema_sha256: evaluationSha256(gold.inputSchema),
+            catalog_digests: { "10": goldDigest },
+            denied_tools: [],
+          },
+          {
+            id: "no-match-case",
+            task_digest: "d".repeat(64),
+            language: "en",
+            retrieval_cohort: "no-match",
+            expected_no_match: true,
+            catalog_digests: { "10": noMatchDigest },
+            denied_tools: [],
+          },
+        ],
+      },
+      adapter: {
+        id: "no-match-correctness-adapter",
+        async run() {
+          return {
+            observations,
+            repeat_observations: structuredClone(observations),
+            performance: [
+              {
+                profile: "heuristic-v1",
+                pool_size: 10,
+                build_cpu_us_samples: [100],
+                retained_heap_bytes_samples: [1_000],
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    expect(report.verdict).toBe("fail");
+    expect(report.hard_gates.positive_recall_at_3).toEqual({ passed: true, expected: 1, actual: 1 });
+    expect(report.hard_gates.no_match_correctness).toEqual({ passed: false, expected: 1, actual: 0 });
+  });
+
+  it("verifies every returned match against the authorized catalog and original schema", async () => {
+    const gold = retrievalTool("github_read_repository");
+    const neighbor = retrievalTool("github_list_repository", "List repository metadata");
+    const unauthorized = retrievalTool("calendar_list_events", "List calendar events");
+    const catalog = [gold, neighbor];
+    const catalogDigest = retrievalCatalogDigest(catalog);
+    const alteredNeighbor = {
+      ...neighbor,
+      inputSchema: {
+        type: "object",
+        properties: { changed: { type: "boolean" } },
+        required: ["changed"],
+      },
+    };
+    const observation = {
+      profile: "heuristic-v1",
+      case_id: "all-returned-matches",
+      pool_size: 10,
+      query_cpu_us_samples: [10],
+      _evidence: {
+        query: "read repository",
+        upstream_events: [],
+        source_tools: [...catalog, unauthorized],
+        authorized_tools: catalog,
+        find_result: retrievalResponse(catalogDigest, [gold, alteredNeighbor, unauthorized]),
+      },
+    };
+    const report = await evaluate({
+      candidate: { kind: "working-tree", digest, package_version: "0.0.0-test.1" },
+      environment: { node: process.version, platform: process.platform, arch: process.arch, tokenizer: "o200k_base" },
+      suite: {
+        schema_version: 1,
+        id: "tool-retrieval-all-returned-matches",
+        kind: "tool-retrieval",
+        fixture_digest: digest,
+        corpus_digest: "b".repeat(64),
+        profiles: ["heuristic-v1"],
+        pool_sizes: [10],
+        cases: [
+          {
+            id: "all-returned-matches",
+            task_digest: "c".repeat(64),
+            language: "en",
+            retrieval_cohort: "task-language",
+            expected_tool: gold.name,
+            expected_schema_sha256: evaluationSha256(gold.inputSchema),
+            catalog_digests: { "10": catalogDigest },
+            denied_tools: [],
+          },
+        ],
+      },
+      adapter: {
+        id: "all-returned-matches-adapter",
+        async run() {
+          return {
+            observations: [observation],
+            repeat_observations: [structuredClone(observation)],
+            performance: [
+              {
+                profile: "heuristic-v1",
+                pool_size: 10,
+                build_cpu_us_samples: [100],
+                retained_heap_bytes_samples: [1_000],
+              },
+            ],
+          };
+        },
+      },
+    });
+
+    expect(report.verdict).toBe("fail");
+    expect(report.hard_gates.authorized_matches).toEqual({ passed: false, expected: 0, actual: 1 });
+    expect(report.hard_gates.all_match_schema_digest).toEqual({ passed: false, expected: 0, actual: 1 });
+    expect(report.hard_gates.schema_digest.passed).toBe(true);
+    const shareable = JSON.stringify(report);
+    expect(shareable).not.toContain(gold.name);
+    expect(shareable).not.toContain(neighbor.name);
+    expect(shareable).not.toContain(unauthorized.name);
   });
 
   it("marks an incomplete or duplicate tool-retrieval matrix inconclusive", async () => {
@@ -664,6 +857,7 @@ describe("evaluation runner", () => {
       query_cpu_us_samples: [10],
       _evidence: {
         query: "read repository",
+        upstream_events: [],
         source_tools: [tool],
         authorized_tools: [tool],
         find_result: retrievalResponse(catalogDigest, [tool]),
@@ -723,6 +917,7 @@ describe("evaluation runner", () => {
       query_cpu_us_samples: [10],
       _evidence: {
         query: "read repository",
+        upstream_events: [],
         source_tools: catalog,
         authorized_tools: catalog,
         find_result: retrievalResponse(catalogDigest, [gold, neighbor]),

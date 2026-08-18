@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/lennney-mcp-slim-guard-badge.png)](https://mseep.ai/app/lennney-mcp-slim-guard)
+
 # MCP Slim Guard
 
 MCP Slim Guard gives a host one deliberate way to reach authorized upstream
